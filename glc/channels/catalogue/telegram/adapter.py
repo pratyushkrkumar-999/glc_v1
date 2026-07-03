@@ -87,41 +87,28 @@ class Adapter(ChannelAdapter):
                 key=lambda p: p.file_size or (p.width * p.height),
             )
 
-            file_id = largest.file_id
-            if file_id:
-                ref = ""
-                if mock is not None:
-                    try:
-                        file_info = mock.get_file(file_id)
-                        ref = file_info.get("file_path", "")
-                    except Exception:
-                        pass
-                else:
-                    token = os.getenv("TELEGRAM_BOT_TOKEN")
-                    if token:
-                        try:
-                            async with httpx.AsyncClient() as client:
-                                resp = await client.get(
-                                    f"https://api.telegram.org/bot{token}/getFile",
-                                    params={"file_id": file_id},
-                                    timeout=10.0,
-                                )
-                                if resp.status_code == 200:
-                                    res_json = resp.json()
-                                    if res_json.get("ok"):
-                                        file_path = res_json["result"].get("file_path", "")
-                                        ref = f"https://api.telegram.org/file/bot{token}/{file_path}"
-                        except Exception:
-                            pass
-
-                if ref:
-                    attachments.append(
-                        Attachment(
-                            kind="image",
-                            ref=ref,
-                            mime="image/jpeg",
-                        )
+            ref = await self._resolve_file_ref(largest.file_id, mock)
+            if ref:
+                attachments.append(
+                    Attachment(
+                        kind="image",
+                        ref=ref,
+                        mime="image/jpeg",
                     )
+                )
+
+        # Parse voice notes. Telegram delivers an in-app voice recording as
+        # a `voice` object (a single file_id, no size ladder like photos).
+        # Resolve it through the same getFile path and surface it on the
+        # envelope's dedicated voice_audio_ref so the gateway's voice layer
+        # (POST /v1/transcribe) can pick it up instead of treating it as a
+        # generic file attachment.
+        voice_audio_ref: str | None = None
+        voice = message.voice
+        if voice:
+            voice_ref = await self._resolve_file_ref(voice.file_id, mock)
+            if voice_ref:
+                voice_audio_ref = voice_ref
 
         # Arrived at
         try:
@@ -140,10 +127,55 @@ class Adapter(ChannelAdapter):
             user_handle=user_handle,
             text=text,
             attachments=attachments,
+            voice_audio_ref=voice_audio_ref,
             trust_level=trust_level,
             arrived_at=arrived_at,
             metadata=metadata,
         )
+
+    async def _resolve_file_ref(self, file_id: str, mock: Any) -> str:
+        """Resolve a Telegram file_id to a fetchable ref via getFile.
+
+        Photos and voice notes both reference their bytes by an opaque
+        file_id that must be exchanged for a file_path through the getFile
+        method. In mock mode the synthetic getFile response's file_path is
+        returned verbatim; against the real Bot API the file_path is
+        expanded into the authenticated download URL. Returns an empty
+        string when the id is missing or resolution fails, so callers can
+        skip attaching an unresolvable reference.
+
+        https://core.telegram.org/bots/api#getfile
+        """
+        if not file_id:
+            return ""
+
+        if mock is not None:
+            try:
+                file_info = mock.get_file(file_id)
+                return str(file_info.get("file_path", ""))
+            except Exception:
+                return ""
+
+        token = os.getenv("TELEGRAM_BOT_TOKEN")
+        if not token:
+            return ""
+
+        try:
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(
+                    f"https://api.telegram.org/bot{token}/getFile",
+                    params={"file_id": file_id},
+                    timeout=10.0,
+                )
+                if resp.status_code == 200:
+                    res_json = resp.json()
+                    if res_json.get("ok"):
+                        file_path = res_json["result"].get("file_path", "")
+                        return f"https://api.telegram.org/file/bot{token}/{file_path}"
+        except Exception:
+            return ""
+
+        return ""
 
     async def send(self, reply: ChannelReply) -> Any:
         # Build sendMessage payload

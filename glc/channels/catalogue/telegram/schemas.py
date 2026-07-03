@@ -45,6 +45,21 @@ class TelegramPhotoSize(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+class TelegramVoice(BaseModel):
+    """Telegram Voice object — a voice note recorded in-app.
+
+    https://core.telegram.org/bots/api#voice
+    """
+
+    file_id: str
+    file_unique_id: str | None = None
+    duration: int = 0
+    mime_type: str | None = None
+    file_size: int | None = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
 class TelegramMessage(BaseModel):
     """Telegram Message object."""
 
@@ -64,6 +79,8 @@ class TelegramMessage(BaseModel):
     photo: list[TelegramPhotoSize] = Field(
         default_factory=list,
     )
+
+    voice: TelegramVoice | None = None
 
     model_config = ConfigDict(
         populate_by_name=True,
